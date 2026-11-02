@@ -77,12 +77,15 @@ def _window_probe(monkeypatch: pytest.MonkeyPatch, failure: str = "", *, overlap
     def text(*args: Any, **kwargs: Any) -> list[list[dict[str, Any]]]:
         """保持已有块与素材归属，模拟 OCR 异常。"""
         assert len(kwargs["np_images"]) == 1
-        assert any(ref() is kwargs["np_images"][0] for refs in probe.arrays for ref in refs)
+        # 回填阶段使用自己的整页数组，准备阶段的数组不跨 VLM 等待期存活。
+        assert not any(ref() is kwargs["np_images"][0] for refs in probe.arrays for ref in refs)
         fail_at("ocr")
         return args[2]
 
     def vlm(**_kwargs: Any) -> list[list[dict[str, Any]]]:
         """模拟 VLM 推理成功或失败，但不持有传入页图。"""
+        if not overlap:
+            assert all(ref() is None for refs in probe.arrays for ref in refs)
         fail_at("vlm")
         return blocks()
 
@@ -160,19 +163,16 @@ def test_window_failure_closes_images_and_clears_owned_containers(monkeypatch: p
             image.getpixel((0, 0))
     for entry in caught.traceback:
         if entry.name == "_prepare_pdf_window":
-            for name in ("images_list", "images_pil_list", "np_images", "table_items"):
+            for name in ("images_list", "images_pil_list", "table_items"):
                 assert entry.frame.f_locals[name] == []
         if entry.name == "_process_pdf_window" and "state" in entry.frame.f_locals:
             state = entry.frame.f_locals["state"]
-            assert state.images_list == state.images_pil_list == state.np_images == []
+            assert state.images_list == state.images_pil_list == []
 
 
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("failure", ["", "analysis", "close", "device"])
-@pytest.mark.parametrize("enabled", [False, True])
-def test_document_cleanup_order_and_global_switch(
-    monkeypatch: pytest.MonkeyPatch, native: bool, failure: str, enabled: bool
-) -> None:
+def test_document_cleanup_order(monkeypatch: pytest.MonkeyPatch, native: bool, failure: str) -> None:
     """正常和异常路径均按文档、设备、CPU 堆顺序清理，Flash 原生不走设备清理。"""
     events: list[str] = []
 
@@ -188,13 +188,11 @@ def test_document_cleanup_order_and_global_switch(
         return []
 
     def trim(_pad: int) -> int:
-        """记录真实开关控制后的底层回收调用。"""
+        """记录底层回收调用。"""
         events.append("trim")
         return 1
 
-    monkeypatch.setenv("MINERU_MALLOC_TRIM", "1" if enabled else "0")
-    monkeypatch.setattr(memory, "sys", SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(memory, "_get_malloc_trim", lambda: trim)
+    monkeypatch.setattr(memory, "_get_glibc", lambda: SimpleNamespace(malloc_trim=trim, mallopt=lambda *_args: 1))
     monkeypatch.setattr(pipeline, "PDFDocument", lambda _data: SimpleNamespace(page_count=0, close=lambda: stage("close")))
     monkeypatch.setattr(pipeline, "process_pdf_windows", process)
     monkeypatch.setattr(pipeline, "clean_memory", lambda _device: stage("device"))
@@ -208,21 +206,18 @@ def test_document_cleanup_order_and_global_switch(
             pipeline.analyze_pdf(b"pdf", effort="flash", parse_mode="txt" if native else "ocr")
     else:
         pipeline.analyze_pdf(b"pdf", effort="flash", parse_mode="txt" if native else "ocr")
-    assert events == ["analysis", "close"] + ([] if native else ["device"]) + (["trim"] if enabled else [])
+    assert events == ["analysis", "close"] + ([] if native else ["device"]) + ["trim"]
 
 
-@pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_real_window_and_document_hooks_share_switch(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool, asynchronous: bool
-) -> None:
-    """同步和异步公共入口的两个窗口与文档回收均受唯一开关控制。"""
+def test_real_window_and_document_hooks_trim_heap(monkeypatch: pytest.MonkeyPatch, asynchronous: bool) -> None:
+    """同步和异步公共入口在两个窗口与文档结束时都回收堆，并在分析前固定 mmap 阈值。"""
     probe = _window_probe(monkeypatch)
     monkeypatch.setattr(window, "trim_process_heap", memory.trim_process_heap)
-    monkeypatch.setenv("MINERU_MALLOC_TRIM", "1" if enabled else "0")
-    monkeypatch.setattr(memory, "sys", SimpleNamespace(platform="linux"))
     malloc_trim = Mock(return_value=1)
-    monkeypatch.setattr(memory, "_get_malloc_trim", lambda: malloc_trim)
+    mallopt = Mock(return_value=1)
+    monkeypatch.setattr(memory, "_get_glibc", lambda: SimpleNamespace(malloc_trim=malloc_trim, mallopt=mallopt))
+    memory.configure_process_heap.cache_clear()
     document = Mock(page_count=2, close=Mock())
     monkeypatch.setattr(window, "_get_window_pdf_pages", lambda *_args: [object()])
     monkeypatch.setattr(pipeline, "PDFDocument", lambda _data: document)
@@ -237,16 +232,16 @@ def test_real_window_and_document_hooks_share_switch(
     else:
         middle, model = analyze.doc_analyze(b"pdf", effort="medium", parse_mode="ocr")
     assert len(middle.pages) == len(model.pages) == 2
-    assert malloc_trim.call_count == (3 if enabled else 0)
+    assert malloc_trim.call_count == 3
+    mallopt.assert_called_once_with(memory._M_MMAP_THRESHOLD, memory._MMAP_THRESHOLD_BYTES)
+    memory.configure_process_heap.cache_clear()
 
 
 def test_allocator_failure_preserves_window_exception(monkeypatch: pytest.MonkeyPatch) -> None:
     """真实回收工具吞掉 allocator 故障，外层仍收到原始推理异常。"""
     probe = _window_probe(monkeypatch, "ocr")
     monkeypatch.setattr(window, "trim_process_heap", memory.trim_process_heap)
-    monkeypatch.setenv("MINERU_MALLOC_TRIM", "1")
-    monkeypatch.setattr(memory, "sys", SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(memory, "_get_malloc_trim", lambda: Mock(side_effect=RuntimeError("allocator")))
+    monkeypatch.setattr(memory, "_get_glibc", lambda: SimpleNamespace(malloc_trim=Mock(side_effect=RuntimeError("allocator"))))
     with pytest.raises(RuntimeError, match="^ocr$"):
         _run_windows(probe)
 

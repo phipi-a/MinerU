@@ -18,6 +18,7 @@ def main() -> None:
     has_port_arg = False
     has_gpu_memory_utilization_arg = False
     has_logits_processors_arg = False
+    has_mm_processor_cache_arg = False
     model_path = None
     model_arg_indices = []
 
@@ -29,6 +30,8 @@ def main() -> None:
             has_gpu_memory_utilization_arg = True
         if arg == "--logits-processors" or arg.startswith("--logits-processors="):
             has_logits_processors_arg = True
+        if arg == "--mm-processor-cache-gb" or arg.startswith("--mm-processor-cache-gb="):
+            has_mm_processor_cache_arg = True
         if arg == "--model":
             if i + 1 < len(args):
                 model_path = args[i + 1]
@@ -50,6 +53,9 @@ def main() -> None:
     if not has_gpu_memory_utilization_arg:
         gpu_memory_utilization = str(set_default_gpu_memory_utilization())
         args.extend(["--gpu-memory-utilization", gpu_memory_utilization])
+    # 页面与裁图从不重复，多模态缓存只会在前端和 EngineCore 各占用最多 4 GiB 内存。
+    if not has_mm_processor_cache_arg:
+        args.extend(["--mm-processor-cache-gb", "0"])
     if not model_path:
         model_path = str(MINERU_2_5_PRO_2605_1_2B.ensure())
     if (not has_logits_processors_arg) and custom_logits_processors:

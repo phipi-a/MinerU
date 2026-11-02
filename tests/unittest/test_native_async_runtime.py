@@ -323,6 +323,7 @@ def test_real_model_factory_constructs_async_llm_on_owner_loop(monkeypatch: pyte
         assert predictor.batch_two_step_extract([1]) == [1]
         assert events[0][0:2] == ("load", "mineru-vllm-async-engine")
         assert events[0][3]["model"] == "/mock/model"
+        assert events[0][3]["mm_processor_cache_gb"] == 0
         assert manager.get_model("vllm-async-engine", "/mock/model", None) is predictor
     finally:
         manager.shutdown()

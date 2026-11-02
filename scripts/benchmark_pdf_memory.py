@@ -24,7 +24,6 @@ def _arguments() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tier", choices=("flash", "basic", "standard", "advanced"), default="flash")
     parser.add_argument("--mode", choices=("txt", "ocr", "auto"), default="txt")
-    parser.add_argument("--trim", choices=("0", "1"), default="0")
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--rounds", type=int, default=20)
     parser.add_argument("--interval", type=float, default=0.2)
@@ -141,7 +140,6 @@ def _summarize(args: argparse.Namespace, exit_code: int) -> dict[str, Any]:
         "platform": platform.platform(),
         "libc": platform.libc_ver(),
         "docvortex": importlib.metadata.version("docvortex"),
-        "trim": args.trim,
         "tier": args.tier,
         "mode": args.mode,
         "window_size": args.window_size,
@@ -166,7 +164,6 @@ def main() -> None:
     args.output.mkdir(parents=True, exist_ok=False)
     environment = {
         **os.environ,
-        "MINERU_MALLOC_TRIM": args.trim,
         "MINERU_PROCESSING_WINDOW_SIZE": str(args.window_size),
     }
     # 子进程切换 cwd 后仍必须使用父进程已解析的绝对输入路径。
@@ -184,8 +181,6 @@ def main() -> None:
         args.tier,
         "--mode",
         args.mode,
-        "--trim",
-        args.trim,
         "--warmup",
         str(args.warmup),
         "--rounds",

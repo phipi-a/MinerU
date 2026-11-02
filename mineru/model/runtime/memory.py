@@ -6,7 +6,6 @@ from __future__ import annotations
 import gc
 import os
 import sys
-from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 
@@ -15,31 +14,54 @@ from loguru import logger
 from .device import PROBE_TORCH_DEVICE_APIS
 
 
+# glibc mallopt 参数号：M_MMAP_THRESHOLD。
+_M_MMAP_THRESHOLD = -3
+# 页图、数组等大块缓冲直接使用 mmap，释放时立即归还系统，不在堆中形成碎片。
+_MMAP_THRESHOLD_BYTES = 1024 * 1024
+
+
 @lru_cache(maxsize=1)
-def _get_malloc_trim() -> Callable[[int], int] | None:
-    """首次启用时解析并缓存 libc 回收函数，缺失能力时缓存空结果。"""
+def _get_glibc() -> Any | None:
+    """首次使用时解析并缓存 glibc 分配器函数，非 glibc 平台缓存空结果。"""
+    if not sys.platform.startswith("linux"):
+        return None
     try:
         import ctypes
 
-        malloc_trim = ctypes.CDLL(None).malloc_trim
-        malloc_trim.argtypes = [ctypes.c_size_t]
-        malloc_trim.restype = ctypes.c_int
-        return malloc_trim
+        libc = ctypes.CDLL(None)
+        libc.malloc_trim.argtypes = [ctypes.c_size_t]
+        libc.malloc_trim.restype = ctypes.c_int
+        libc.mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+        libc.mallopt.restype = ctypes.c_int
+        return libc
     except Exception:
         return None
 
 
-def trim_process_heap() -> bool:
-    """按显式开关尽力归还当前 Linux 进程的空闲堆页，不加载模型或执行垃圾回收。"""
-    if os.getenv("MINERU_MALLOC_TRIM", "").strip().lower() not in {"1", "true", "yes", "on"}:
-        return False
-    if not sys.platform.startswith("linux"):
+@lru_cache(maxsize=1)
+def configure_process_heap() -> bool:
+    """固定 glibc mmap 阈值，关闭其随大块释放而上调的动态阈值。
+
+    动态阈值会让后续窗口的页图落入堆内，释放后无法归还系统，进程 RSS 停在历史峰值。
+    """
+    libc = _get_glibc()
+    if libc is None:
         return False
     try:
-        malloc_trim = _get_malloc_trim()
-        return bool(malloc_trim(0)) if malloc_trim is not None else False
+        return bool(libc.mallopt(_M_MMAP_THRESHOLD, _MMAP_THRESHOLD_BYTES))
     except Exception:
-        # 可选回收失败不得覆盖解析或资源关闭阶段的原始异常。
+        return False
+
+
+def trim_process_heap() -> bool:
+    """尽力归还当前 Linux 进程的空闲堆页，不加载模型或执行垃圾回收。"""
+    libc = _get_glibc()
+    if libc is None:
+        return False
+    try:
+        return bool(libc.malloc_trim(0))
+    except Exception:
+        # 回收失败不得覆盖解析或资源关闭阶段的原始异常。
         return False
 
 
@@ -120,4 +142,4 @@ def get_vram(device: str) -> int:
     return 1
 
 
-__all__ = ["clean_memory", "get_vram", "trim_process_heap"]
+__all__ = ["clean_memory", "configure_process_heap", "get_vram", "trim_process_heap"]

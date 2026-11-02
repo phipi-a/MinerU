@@ -17,7 +17,7 @@ from ....config import VlmConfig
 from ....model.runtime.execution import acquire_document, release_document
 from ....utils.async_utils import run_sync
 from ....model.vlm.contracts import VlmPredictor
-from ....model.runtime.memory import clean_memory, trim_process_heap
+from ....model.runtime.memory import clean_memory, configure_process_heap, trim_process_heap
 from ....model.vlm.client import get_vlm_predictor
 from ..contracts import AnalysisResult, AnalyzeEffort, ParseMode, ResolvedParseMode
 from .normalization import _normalize_pdf_model_list
@@ -53,6 +53,8 @@ def _prepare_analysis(
     import os
 
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    # 必须早于第一批页图分配，否则 glibc 已把大块缓冲转入堆内。
+    configure_process_heap()
     if effort not in _SUPPORTED_PDF_EFFORTS:
         raise ValueError(f"Unsupported analyze effort: {effort}")
     if parse_mode == "all" and effort not in {"high", "xhigh"}:

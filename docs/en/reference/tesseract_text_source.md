@@ -64,9 +64,10 @@ The `/v1/tasks` and `/v1/file_parse` upload endpoints accept the same
 - Tesseract must be on the server's `PATH`, with English (`eng`) language data.
   The REST Dockerfile installs `tesseract-ocr` and `tesseract-ocr-eng`. Local
   installations must provide these system dependencies separately.
-- Pages render at 300 dpi within the existing processing windows. At most eight
-  OCR subprocesses run concurrently, with `OMP_THREAD_LIMIT=1` each. No raster PDF
-  or page images are persisted by this feature.
+- Tesseract renders its own 300 dpi pages in chunks of sixteen and closes each
+  chunk before the next; layout and VLM inputs keep the default model resolution.
+  At most eight OCR subprocesses run concurrently, with `OMP_THREAD_LIMIT=1` each.
+  No raster PDF or page images are persisted by this feature.
 - Each page has a 180-second OCR timeout. Missing dependencies and subprocess
   failures fail the parse explicitly. A page with no words supplies an empty
   candidate, allowing the normal VLM selection for its blocks.

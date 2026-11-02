@@ -21,7 +21,7 @@ from docvortex.document.pdf.visuals import attach_visual_block_images as _attach
 from docvortex.document.pdf.visuals import attach_visual_block_images_from_pdf
 from loguru import logger
 from ....types import TextSource
-from .text.tesseract import TesseractWord, recognize_pages
+from .text.tesseract import TESSERACT_DPI, TESSERACT_WORKERS, TesseractWord, recognize_pages
 
 from ....utils.timing import stage_timer
 
@@ -327,7 +327,6 @@ class _WindowInputs:
     images_list: list[dict[str, Any]]
     window_pages: list[PDFPage]
     images_pil_list: list[Image]
-    np_images: list[np.ndarray]
     images_layout_res: list[list[dict[str, Any]]]
     vl_style_layout_blocks: list[list[dict[str, Any]]]
     high_vlm_blocks: list[list[dict[str, Any]]]
@@ -344,7 +343,6 @@ class _WindowInputs:
         finally:
             self.images_list.clear()
             self.images_pil_list.clear()
-            self.np_images.clear()
             self.window_pages.clear()
             if self.page_text_geometries is not None:
                 self.page_text_geometries.clear()
@@ -371,7 +369,6 @@ def _prepare_pdf_window(
 
     images_list: list[dict[str, Any]] = []
     images_pil_list = []
-    np_images = []
     table_items = []
     page_text_geometries: list[PDFPageTextGeometry | None] | None = None
     page_vector_geometries: list[PDFPageVectorGeometry | None] | None = None
@@ -385,7 +382,6 @@ def _prepare_pdf_window(
                 start_page_id=window.start,
                 end_page_id=window.end,
                 image_type="pil_img",
-                **({"dpi": 300} if text_source in {"tesseract", "both"} else {}),
             )
         if len(window_pages) != len(images_list):
             raise ValueError("Hybrid processing window PDF page count does not match image count")
@@ -402,7 +398,6 @@ def _prepare_pdf_window(
         local_model_context = hybrid_model
         if local_model_context is None:
             raise ValueError("Hybrid local model context is required outside Flash TXT mode")
-        np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
         with stage_timer("pdf.layout"):
             images_layout_res = local_model_context.layout_model.batch_predict(
                 images_pil_list, batch_size=min(8, BATCH_RATIO * LAYOUT_BASE_BATCH_SIZE)
@@ -410,7 +405,10 @@ def _prepare_pdf_window(
 
         # 使用小模型layout时对layout的表格做旋转检测
         if effort in ["flash", "medium", "high"]:
-            table_items = _collect_table_items(images_layout_res, np_images)
+            # 表格裁图只在方向阶段使用；整页数组随 table_items 一起释放，不跨 VLM 等待期持有。
+            table_items = _collect_table_items(
+                images_layout_res, [np.asarray(pil_image).copy() for pil_image in images_pil_list]
+            )
             if table_items:
                 with stage_timer("pdf.table_orientation"):
                     _apply_table_orientations(
@@ -470,7 +468,6 @@ def _prepare_pdf_window(
             images_list,
             window_pages,
             images_pil_list,
-            np_images,
             images_layout_res,
             vl_style_layout_blocks,
             high_vlm_blocks,
@@ -485,7 +482,6 @@ def _prepare_pdf_window(
         finally:
             images_list.clear()
             images_pil_list.clear()
-            np_images.clear()
             if page_text_geometries is not None:
                 page_text_geometries.clear()
             if page_vector_geometries is not None:
@@ -494,6 +490,38 @@ def _prepare_pdf_window(
         raise
     finally:
         table_items.clear()
+
+
+def _recognize_window_tesseract(
+    file_bytes: bytes,
+    document: PDFDocument,
+    window: _ProcessingWindow,
+) -> list[list[TesseractWord]]:
+    """按小批渲染 Tesseract 专用的高 DPI 页图，下一批渲染前关闭上一批。
+
+    模型输入保持默认 DPI；整个窗口按 OCR 分辨率常驻会成倍放大后续所有阶段的页图内存。
+    """
+    chunk_size = 2 * TESSERACT_WORKERS
+    words: list[list[TesseractWord]] = []
+    for chunk_start in range(window.start, window.end + 1, chunk_size):
+        chunk_end = min(window.end, chunk_start + chunk_size - 1)
+        images_list: list[dict[str, Any]] = []
+        try:
+            images_list = load_images_from_pdf_bytes_range(
+                pdf_bytes=file_bytes,
+                document=document,
+                start_page_id=chunk_start,
+                end_page_id=chunk_end,
+                image_type="pil_img",
+                dpi=TESSERACT_DPI,
+            )
+            if len(images_list) != chunk_end - chunk_start + 1:
+                raise ValueError("Tesseract chunk PDF page count does not match image count")
+            words.extend(recognize_pages([image_dict["img_pil"] for image_dict in images_list], page_start=chunk_start))
+        finally:
+            _close_images(images_list)
+            images_list.clear()
+    return words
 
 
 def _finish_pdf_window(
@@ -515,7 +543,8 @@ def _finish_pdf_window(
     images_list = state.images_list
     window_pages = state.window_pages
     images_pil_list = state.images_pil_list
-    np_images = state.np_images
+    # 整页数组只在回填阶段存在，VLM 等待期间窗口仅持有 PIL 页图。
+    np_images = [np.asarray(pil_image).copy() for pil_image in images_pil_list]
     images_layout_res = state.images_layout_res
     vl_style_layout_blocks = state.vl_style_layout_blocks
     page_text_geometries = state.page_text_geometries
@@ -654,7 +683,7 @@ def _process_pdf_window(
     try:
         if text_source in {"tesseract", "both"}:
             with stage_timer("pdf.tesseract"):
-                state.tesseract_words = recognize_pages(state.images_pil_list, page_start=window.start)
+                state.tesseract_words = _recognize_window_tesseract(file_bytes, document, window)
         result = state.vl_style_layout_blocks
         if effort in {"high", "xhigh"}:
             if vlm_predictor is None:
@@ -796,8 +825,13 @@ async def aio_process_pdf_windows(
             open_states.extend(holder)
         state = holder[0]
         if text_source in {"tesseract", "both"}:
+
+            def recognize() -> None:
+                """经渲染会话分批识别，取消时由会话中止渲染。"""
+                state.tesseract_words = _recognize_window_tesseract(file_bytes, document, window)
+
             with stage_timer("pdf.tesseract"):
-                state.tesseract_words = await run_sync(recognize_pages, state.images_pil_list, page_start=window.start)
+                await _run_window_prepare(recognize, render_session)
         return state
 
     async def infer(state: _WindowInputs) -> list[Any]:

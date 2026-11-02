@@ -53,7 +53,6 @@ def _state(page: PDFPage, cache: snapshots.PageSnapshotCache) -> window._WindowI
         [],
         [],
         [],
-        [],
         [None],
         [None],
         page_snapshots=cache,

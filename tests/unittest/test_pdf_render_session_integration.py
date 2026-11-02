@@ -131,7 +131,7 @@ def test_async_cancel_reclaims_session_and_pixels(pdf_input: bytes, model_stub: 
     with PDFDocument(pdf_input) as document, patch.object(window, "_prepare_locked_window", prepare):
         asyncio.run(scenario(document))
         assert document.get_render_session()._closed
-        assert states and states[0].images_list == [] and (states[0].np_images == [])
+        assert states and states[0].images_list == [] and states[0].images_pil_list == []
 
 
 def test_host_timeout_closes_document_session(

@@ -308,7 +308,7 @@ def test_window_runs_tesseract_outside_model_lock_and_closes_state(
         assert options["text_source"] == text_source
         return state
 
-    def recognize(*_args: Any, **options: Any) -> list[Any]:
+    def recognize(*_args: Any) -> list[Any]:
         assert not locked
         seen.append("ocr")
         return [[TesseractWord("Quantum", (0.1, 0.1, 0.2, 0.2), 90, (1, 1, 1))]]
@@ -331,7 +331,7 @@ def test_window_runs_tesseract_outside_model_lock_and_closes_state(
     monkeypatch.setattr(window, "local_model_stage", lock)
     monkeypatch.setattr(window, "_prepare_pdf_window", prepare)
     monkeypatch.setattr(window, "_finish_pdf_window", finish)
-    monkeypatch.setattr(window, "recognize_pages", recognize)
+    monkeypatch.setattr(window, "_recognize_window_tesseract", recognize)
     monkeypatch.setattr(window, "get_document_render_session", lambda _: None)
     monkeypatch.setattr(window, "trim_process_heap", lambda: None)
     model = SimpleNamespace(device="cpu")
@@ -400,7 +400,7 @@ def test_cli_passes_all_and_tesseract_to_local_and_remote_parsers(
     assert seen[0]["ocr_mode"] == "all"
 
 
-def test_tesseract_window_uses_300_dpi_without_reading_native_text(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tesseract_window_keeps_model_dpi_without_reading_native_text(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 
     image = Image.new("RGB", (300, 300))
@@ -409,8 +409,8 @@ def test_tesseract_window_uses_300_dpi_without_reading_native_text(monkeypatch: 
     seen = []
 
     def render(**options: Any) -> list[Any]:
-        seen.append(options["dpi"])
-        return [{"img_pil": image, "scale": 300 / 72}]
+        seen.append(options.get("dpi"))
+        return [{"img_pil": image, "scale": 200 / 72}]
 
     monkeypatch.setattr(window, "load_images_from_pdf_bytes_range", render)
     model = MagicMock()
@@ -425,9 +425,34 @@ def test_tesseract_window_uses_300_dpi_without_reading_native_text(monkeypatch: 
         hybrid_model=model,
         text_source="tesseract",
     )
-    assert seen == [300]
+    assert seen == [None]
     assert state.page_snapshots is None
     assert state.page_text_geometries is None
     page.get_chars_with_geometry.assert_not_called()
     page.get_snapshot.assert_not_called()
     state.close()
+
+
+def test_tesseract_renders_its_own_bounded_300_dpi_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    rendered: list[tuple[int, int, int]] = []
+    images: list[Any] = []
+
+    def render(**options: Any) -> list[Any]:
+        rendered.append((options["start_page_id"], options["end_page_id"], options["dpi"]))
+        chunk = [Image.new("RGB", (30, 30)) for _ in range(options["start_page_id"], options["end_page_id"] + 1)]
+        images.extend(chunk)
+        return [{"img_pil": image, "scale": 300 / 72} for image in chunk]
+
+    def recognize(chunk: list[Any], *, page_start: int) -> list[Any]:
+        assert len(chunk) <= 2 * tesseract.TESSERACT_WORKERS
+        return [[TesseractWord(str(page_start + index), (0.1, 0.1, 0.2, 0.2), 90, (1, 1, 1))] for index in range(len(chunk))]
+
+    monkeypatch.setattr(window, "load_images_from_pdf_bytes_range", render)
+    monkeypatch.setattr(window, "recognize_pages", recognize)
+    words = window._recognize_window_tesseract(b"pdf", object(), window._ProcessingWindow(1, 2, 64, 103))
+    assert rendered == [(64, 79, 300), (80, 95, 300), (96, 103, 300)]
+    assert [page[0].text for page in words] == [str(page) for page in range(64, 104)]
+    # Each chunk is closed before the next one renders.
+    for image in images:
+        with pytest.raises(ValueError):
+            image.load()

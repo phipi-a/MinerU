@@ -223,6 +223,9 @@ class ModelSingleton:
                             del kwargs["compilation_config"]
                 if "gpu_memory_utilization" not in kwargs:
                     kwargs["gpu_memory_utilization"] = set_default_gpu_memory_utilization()
+                # 页面与裁图从不重复，多模态缓存只会在前端和 EngineCore 各占用最多 4 GiB 内存。
+                if "mm_processor_cache_gb" not in kwargs:
+                    kwargs["mm_processor_cache_gb"] = 0
                 if "model" not in kwargs:
                     kwargs["model"] = model_path
                 if enable_custom_logits_processors() and ("logits_processors" not in kwargs):
@@ -255,6 +258,9 @@ class ModelSingleton:
                             del kwargs["compilation_config"]
                 if "gpu_memory_utilization" not in kwargs:
                     kwargs["gpu_memory_utilization"] = set_default_gpu_memory_utilization()
+                # 页面与裁图从不重复，多模态缓存只会在前端和 EngineCore 各占用最多 4 GiB 内存。
+                if "mm_processor_cache_gb" not in kwargs:
+                    kwargs["mm_processor_cache_gb"] = 0
                 if "model" not in kwargs:
                     kwargs["model"] = model_path
                 if enable_custom_logits_processors() and ("logits_processors" not in kwargs):
