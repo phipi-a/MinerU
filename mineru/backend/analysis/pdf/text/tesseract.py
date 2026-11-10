@@ -146,6 +146,8 @@ def fill_tesseract_candidates(candidates: list[TextCandidate], words: list[Tesse
                     "start": start,
                     "end": len(text),
                     "confidence": word.confidence,
+                    # The printed line owns the word, as for PDF text.
+                    "source_span": {"line": lines[-1]["line_id"], "span": 0, "text": word.text},
                 }
             )
             previous_line = word.line

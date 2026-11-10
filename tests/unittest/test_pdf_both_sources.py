@@ -153,7 +153,9 @@ def test_window_compares_both_sources_against_untouched_vlm(monkeypatch: pytest.
     markdown, mapping = parsed.markdown_with_map()
     assert markdown == "The quantum particle moves."
     assert mapping["pages"][0]["page_idx"] == 20
-    assert any(element["level"] == "word" for element in mapping["pages"][0]["blocks"][0]["elements"])
+    mapped = mapping["pages"][0]["blocks"][0]
+    assert mapped["elements"] == []
+    assert any(element["level"] == "word" for line in mapped["lines"] for element in line["elements"])
 
 
 def test_each_block_can_choose_a_different_producer() -> None:

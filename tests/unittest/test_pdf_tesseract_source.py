@@ -94,9 +94,10 @@ def test_tesseract_positions_and_diagnostics_survive_normalization_and_export() 
     from mineru.backend.analysis.pdf.normalization import _normalize_pdf_model_list
     from docvortex.postprocess.document import model_json_to_middle_json
 
-    page = block("The quantum particle moves.")
+    page = block("The quantum particle moves on.")
     candidates = prepare_text_candidates([[page]])
-    fill_tesseract_candidates(candidates, words("The quantum particle moves."))
+    second = [TesseractWord("on.", (0.15, 0.2, 0.25, 0.23), 95.0, (1, 1, 2))]
+    fill_tesseract_candidates(candidates, words("The quantum particle moves") + second)
     select_text_candidates(candidates, text_source="tesseract")
     result = AnalysisResult([[page]], "xhigh", "all", 0.1, text_source="tesseract")
     _normalize_pdf_model_list(result.model_list)
@@ -106,10 +107,13 @@ def test_tesseract_positions_and_diagnostics_survive_normalization_and_export() 
     assert model.extensions["mineru_position_sources"]["blocks"][0]["page_idx"] == 526
     parsed = ParseResult(model_json_to_middle_json(model), model)
     markdown, mapping = parsed.markdown_with_map()
-    assert markdown == "The quantum particle moves."
+    assert markdown == "The quantum particle moves\non."
     assert mapping["pages"][0]["page_idx"] == 526
-    elements = mapping["pages"][0]["blocks"][0]["elements"]
-    assert any(element["level"] == "word" for element in elements)
+    # Each printed line holds its words; none is left without a line.
+    mapped = mapping["pages"][0]["blocks"][0]
+    assert mapped["elements"] == []
+    rows = [[markdown[w["markdown_char_start"] : w["markdown_char_end"]] for w in line["elements"]] for line in mapped["lines"]]
+    assert rows == [["The", "quantum", "particle", "moves"], ["on."]]
 
 
 def test_finish_all_uses_tesseract_without_native_text_fill(monkeypatch: pytest.MonkeyPatch) -> None:

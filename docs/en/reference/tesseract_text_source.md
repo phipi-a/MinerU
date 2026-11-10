@@ -72,7 +72,9 @@ The `/v1/tasks` and `/v1/file_parse` upload endpoints accept the same
   failures fail the parse explicitly. A page with no words supplies an empty
   candidate, allowing the normal VLM selection for its blocks.
 - TSV words retain their own normalized top-left bounding boxes and line order.
-  Each word is assigned to at most one text block using geometric overlap.
+  Each word is assigned to at most one text block using geometric overlap, and
+  belongs to its Tesseract line: the Markdown map lists it under that block's
+  `lines`, like PDF text words.
 - The existing normalized prose comparison applies: similarity must reach 0.90;
   short text must match exactly; word positions must exist. Rejected candidates
   restore the complete VLM block, including its own positions.
