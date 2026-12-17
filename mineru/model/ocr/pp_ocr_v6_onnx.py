@@ -207,7 +207,8 @@ class TextDetectorONNX:
         pbar = tqdm_progress_bar
         should_close = False
         if pbar is None:
-            pbar = tqdm(total=len(img_list), desc=tqdm_desc, disable=not tqdm_enable)
+            # An enabled bar keeps the TQDM_* defaults, so TQDM_DISABLE silences it.
+            pbar = tqdm(total=len(img_list), desc=tqdm_desc, **({} if tqdm_enable else {"disable": True}))
             should_close = True
 
         results: list[tuple[DetectionBoxes | None, float]] = [(None, 0.0)] * len(img_list)
@@ -320,7 +321,8 @@ class TextRecognizerONNX:
         pbar = tqdm_progress_bar
         should_close = False
         if pbar is None:
-            pbar = tqdm(total=img_num, desc=tqdm_desc, disable=not tqdm_enable)
+            # An enabled bar keeps the TQDM_* defaults, so TQDM_DISABLE silences it.
+            pbar = tqdm(total=img_num, desc=tqdm_desc, **({} if tqdm_enable else {"disable": True}))
             should_close = True
 
         try:

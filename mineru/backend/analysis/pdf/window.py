@@ -105,18 +105,14 @@ def _get_window_pdf_pages(pdf_doc: PDFDocument, window: _ProcessingWindow) -> li
 
 def _log_processing_window_plan(page_count: int, configured_window_size: int, total_windows: int) -> None:
     """输出 Hybrid 分段处理计划日志，避免同步和异步入口文案漂移。"""
-    logger.info(
-        f"Hybrid processing-window run. page_count={page_count}, "
-        f"window_size={configured_window_size}, total_windows={total_windows}"
-    )
+    logger.info(f"Parsing {page_count} pages in {total_windows} windows of up to {configured_window_size}")
 
 
 def _log_processing_window(window: _ProcessingWindow, page_count: int, image_count: int) -> None:
     """输出单个 Hybrid 处理窗口的页码范围日志。"""
     logger.info(
-        f"Hybrid processing window {window.index + 1}/{window.total}: "
-        f"pages {window.start + 1}-{window.end + 1}/{page_count} "
-        f"({image_count} pages)"
+        f"Pages {window.start + 1}-{window.end + 1} of {page_count} "
+        f"(window {window.index + 1}/{window.total}, {image_count} pages)"
     )
 
 

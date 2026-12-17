@@ -281,7 +281,8 @@ class TextDetector(BaseOCRV20):
         progress_bar = tqdm_progress_bar
         should_close_progress = False
         if progress_bar is None:
-            progress_bar = tqdm(total=len(img_list), desc=tqdm_desc, disable=not tqdm_enable)
+            # An enabled bar keeps the TQDM_* defaults, so TQDM_DISABLE silences it.
+            progress_bar = tqdm(total=len(img_list), desc=tqdm_desc, **({} if tqdm_enable else {"disable": True}))
             should_close_progress = True
 
         max_batch_size = max(1, int(max_batch_size))

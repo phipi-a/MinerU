@@ -56,7 +56,7 @@ from ..types import SERVER_TIERS, TIERS_BY_SERVER_TIER, DeploymentTier, PageInfo
 from ..utils.async_utils import drain_future, run_sync
 from ..model.vlm.async_runtime import RuntimeOwner, runtime_owner
 from ..model.vlm.errors import is_fatal_engine_error
-from ..utils.logger import configure_global_log_level
+from ..utils.logger import SERVER_LOG_FORMAT, SERVER_STDLIB_DATEFMT, SERVER_STDLIB_FORMAT, configure_global_log_level
 from ..utils.stdio import configure_standard_streams
 from ..version import __version__
 from . import parse_async
@@ -1320,6 +1320,23 @@ class _JobRecord:
             self.progress = JobProgress()
 
 
+def _log_job_end(rec: _JobRecord, seconds: float) -> None:
+    """One line per job end, whatever stopped it."""
+    minutes, rest = divmod(int(seconds), 60)
+    pages = sum(_count_pages_in_range(file.page_range) for file in rec.files if file.status == "completed")
+    logger.log(
+        logging.WARNING if rec.status == "failed" else logging.INFO,
+        "Job %s %s after %dm%02ds: %d/%d files, %d pages",
+        rec.id,
+        rec.status,
+        minutes,
+        rest,
+        rec.progress.completed,
+        rec.progress.total,
+        pages,
+    )
+
+
 class JobStore:
     def __init__(self, concurrency: int = 1, retention_seconds: int = 86400) -> None:
         self.retention_seconds = retention_seconds
@@ -1367,12 +1384,18 @@ class JobStore:
             _raise_api_error(503, error_type="engine_error", code="server_shutting_down", message="Server is shutting down")
         self._completion_events[rec.id] = asyncio.Event()
 
+        started = time.monotonic()
+        logger.info("Job %s queued: %s, tier %s", rec.id, ", ".join(file.name for file in rec.files), rec.tier)
+
         async def run_owned() -> None:
             """在整个任务期间传播应用租约，并直到清理完成才释放 job 名额。"""
+            nonlocal started
             token = runtime_owner.set(self.runtime_owner)
             try:
                 async with self._semaphore:
                     if rec.status == "queued":
+                        started = time.monotonic()
+                        logger.info("Job %s started", rec.id)
                         await operation()
             except asyncio.CancelledError:
                 if rec.status != "failed":
@@ -1395,6 +1418,7 @@ class JobStore:
                     if rec.status != "canceled":
                         rec.status = "failed"
             self._record_usage(rec)
+            _log_job_end(rec, time.monotonic() - started)
             self._completion_events[rec.id].set()
 
         task = asyncio.create_task(run_owned(), name=f"mineru-job-{rec.id}")
@@ -1511,6 +1535,7 @@ class JobStore:
         rec.status = "canceled"
         task = self._tasks.get(job_id)
         if task is not None and not task.done():
+            logger.info("Job %s cancel requested; it stops after the current step", rec.id)
             task.cancel()
         return rec
 
@@ -2917,9 +2942,30 @@ def create_app(
 # ── CLI ──────────────────────────────────────────────────────────────
 
 
+class _QuietPollFilter(logging.Filter):
+    """Drop successful health checks and job polls: they repeat every few
+    seconds and hide the job lifecycle lines. Failures stay visible."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if not isinstance(args, tuple) or len(args) != 5:
+            return True
+        _, method, path, _, status_code = args
+        polled = path == "/v1/health" or str(path).startswith(("/v1/parse/jobs/", "/v1/tasks/"))
+        return not (method == "GET" and polled and isinstance(status_code, int) and 200 <= status_code < 300)
+
+
 def _build_server_log_config(log_level: str) -> dict[str, Any]:
     """为服务日志构造独立配置，保留 root、模型日志和进度条的既有设置。"""
     log_config = deepcopy(uvicorn.config.LOGGING_CONFIG)
+    log_config["formatters"]["default"].update(fmt=SERVER_STDLIB_FORMAT, datefmt=SERVER_STDLIB_DATEFMT, use_colors=False)
+    log_config["formatters"]["access"].update(
+        fmt=f'{SERVER_STDLIB_FORMAT.removesuffix("%(message)s")}%(client_addr)s "%(request_line)s" %(status_code)s',
+        datefmt=SERVER_STDLIB_DATEFMT,
+        use_colors=False,
+    )
+    log_config.setdefault("filters", {})["quiet_polls"] = {"()": _QuietPollFilter}
+    log_config["handlers"]["access"]["filters"] = ["quiet_polls"]
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi"):
         log_config["loggers"].setdefault(name, {})["level"] = uvicorn.config.LOG_LEVELS[log_level]
     log_config["loggers"][logger.name] = {
@@ -3060,7 +3106,7 @@ def main(
 ) -> None:
     """合并显式 VLM 参数后启动 MinerU v1 REST API 服务，不修改全局配置。"""
     configure_standard_streams()
-    global_log_level = configure_global_log_level()
+    global_log_level = configure_global_log_level(log_format=SERVER_LOG_FORMAT)
     server_log_level = (log_level if log_level is not None else global_log_level).lower()
     shutdown_requested = threading.Event()
     server_ref: list[uvicorn.Server | None] = [None]

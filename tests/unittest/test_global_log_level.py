@@ -37,6 +37,14 @@ elif mode == "custom-sink":
         logger.error("DEFAULT_ERROR")
     logger.remove(custom_sink)
     print(json.dumps({"custom": custom_stream.getvalue(), "stderr": stderr.getvalue()}))
+elif mode == "format":
+    import os
+
+    with redirect_stderr(io.StringIO()) as stderr:
+        configure_global_log_level("INFO", log_format="FMT {level} {message}")
+        configure_global_log_level()
+        logger.info("FORMATTED")
+    print(json.dumps({"stderr": stderr.getvalue(), "env": os.environ["LOGURU_FORMAT"]}))
 else:
     with redirect_stderr(io.StringIO()) as stderr:
         configure_global_log_level("ERROR")
@@ -75,6 +83,14 @@ def test_repeated_configuration_preserves_custom_sink() -> None:
     assert output["custom"].count("CUSTOM_BEFORE") == 1
     assert output["custom"].count("CUSTOM_AFTER") == 1
     assert "DEFAULT_ERROR" in output["stderr"]
+
+
+def test_explicit_format_persists_and_reaches_children() -> None:
+    """An explicit format survives later default calls and is exported for subprocesses."""
+    output = _run_script("format")
+
+    assert output["stderr"] == "FMT INFO FORMATTED\n"
+    assert output["env"] == "FMT {level} {message}"
 
 
 def test_default_call_reads_global_environment_config() -> None:

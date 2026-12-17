@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
+import logging
+import logging.config
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -49,7 +53,7 @@ def test_log_level_reaches_server(monkeypatch: pytest.MonkeyPatch, entrypoint: s
     monkeypatch.setattr(api_server.ManagedProcessControlWatcher, "from_environment", lambda callback: None)
 
     assert _invoke_entrypoint(monkeypatch, entrypoint, [] if level is None else ["--log-level", level]) == 0
-    configure_global.assert_called_once_with()
+    configure_global.assert_called_once_with(log_format=api_server.SERVER_LOG_FORMAT)
     config.assert_called_once()
     assert config.call_args.args == (application,)
     assert config.call_args.kwargs["log_level"] == expected_server_level
@@ -142,7 +146,66 @@ def test_log_configuration_is_independent() -> None:
     config["formatters"]["default"]["fmt"] = "changed"
     config["loggers"]["uvicorn"]["level"] = 1
     fresh = api_server._build_server_log_config("info")
-    assert fresh["formatters"]["default"]["fmt"] == original["formatters"]["default"]["fmt"]
+    assert fresh["formatters"]["default"]["fmt"] == api_server.SERVER_STDLIB_FORMAT
+    assert original["formatters"]["default"]["fmt"] != "changed"
     assert fresh["loggers"]["uvicorn"]["level"] == 20
     assert "root" not in fresh
     assert fresh["disable_existing_loggers"] is False
+
+
+def _access_record(method: str, path: str, status_code: int) -> logging.LogRecord:
+    """Build a record shaped like Uvicorn's access log entries."""
+    return logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 0, '%s - "%s %s HTTP/%s" %d', ("10.0.0.1:1", method, path, "1.1", status_code), None
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status_code", "kept"),
+    [
+        ("GET", "/v1/health", 200, False),
+        ("GET", "/v1/parse/jobs/job_1", 200, False),
+        ("GET", "/v1/tasks/task_1", 200, False),
+        ("GET", "/v1/health", 503, True),
+        ("GET", "/v1/parse/jobs/job_1", 404, True),
+        ("DELETE", "/v1/parse/jobs/job_1", 200, True),
+        ("POST", "/v1/parse/jobs", 202, True),
+        ("GET", "/v1/files/file_1/content", 200, True),
+    ],
+)
+def test_access_log_drops_only_successful_polls(method: str, path: str, status_code: int, kept: bool) -> None:
+    """Repeated health checks and job polls disappear; failures and job actions stay."""
+    assert api_server._QuietPollFilter().filter(_access_record(method, path, status_code)) is kept
+
+
+def test_server_log_lines_share_one_layout() -> None:
+    """Service and access lines use the same time | level | message layout as Loguru."""
+    config = api_server._build_server_log_config("info")
+    logging.config.dictConfig(config)
+    stream = io.StringIO()
+    for name in ("uvicorn", "uvicorn.access"):
+        for handler in logging.getLogger(name).handlers:
+            handler.setStream(stream)
+    logging.getLogger("uvicorn.error").info("Service line")
+    for record in (_access_record("POST", "/v1/parse/jobs", 202), _access_record("GET", "/v1/health", 200)):
+        logging.getLogger("uvicorn.access").handle(record)
+    lines = stream.getvalue().splitlines()
+    assert len(lines) == 2
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \| INFO     \| Service line", lines[0])
+    assert re.fullmatch(r'\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \| INFO     \| 10\.0\.0\.1:1 "POST /v1/parse/jobs HTTP/1\.1" 202 Accepted', lines[1])
+
+
+def test_job_end_is_one_line_for_every_terminal_state(caplog: pytest.LogCaptureFixture) -> None:
+    """Completed, canceled and failed jobs each end with the same summary line."""
+    rec = api_server._JobRecord(id="job_1", status="completed")
+    rec.files = [SimpleNamespace(status="completed", page_range="1-412")]
+    rec.progress.total = rec.progress.completed = 1
+    with caplog.at_level(logging.INFO, logger=api_server.logger.name):
+        api_server._log_job_end(rec, 312.4)
+        rec.status = "failed"
+        rec.files[0].status = "failed"
+        api_server._log_job_end(rec, 5)
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.INFO, "Job job_1 completed after 5m12s: 1/1 files, 412 pages"),
+        (logging.WARNING, "Job job_1 failed after 0m05s: 1/1 files, 0 pages"),
+    ]

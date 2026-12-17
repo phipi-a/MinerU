@@ -301,7 +301,8 @@ class TextRecognizer(BaseOCRV20):
         pbar = tqdm_progress_bar
         should_close_pbar = False
         if pbar is None:
-            pbar = tqdm(total=img_num, desc=tqdm_desc, disable=not tqdm_enable)
+            # An enabled bar keeps the TQDM_* defaults, so TQDM_DISABLE silences it.
+            pbar = tqdm(total=img_num, desc=tqdm_desc, **({} if tqdm_enable else {"disable": True}))
             should_close_pbar = True
 
         try:

@@ -12,6 +12,8 @@ from ..config import LogLevel
 _managed_sink_ids: set[int] = set()
 _configured_level: LogLevel | None = None
 _explicit_level: LogLevel | None = None
+_configured_format: str | None = None
+_explicit_format: str | None = None
 _lock = threading.Lock()
 
 
@@ -23,7 +25,14 @@ def _active_managed_sink_ids() -> set[int]:
     return _managed_sink_ids.intersection(logger._core.handlers)
 
 
-def configure_global_log_level(level: LogLevel | str | None = None) -> LogLevel:
+# One line layout for every server log record: Loguru model logs and the
+# stdlib service/access logs read alike.
+SERVER_LOG_FORMAT = "{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {message}"
+SERVER_STDLIB_FORMAT = "%(asctime)s | %(levelname)-8s | %(message)s"
+SERVER_STDLIB_DATEFMT = "%Y-%m-%d %H:%M:%S"
+
+
+def configure_global_log_level(level: LogLevel | str | None = None, *, log_format: str | None = None) -> LogLevel:
     """配置当前进程的 Loguru 默认 stderr sink，并返回归一化后的级别。
 
     ``level`` 为 ``None`` 时使用 ``config.log.level``；显式传入后作为进程级
@@ -32,12 +41,15 @@ def configure_global_log_level(level: LogLevel | str | None = None) -> LogLevel:
     级别同时写入 ``LOGURU_LEVEL`` 环境变量（覆盖外部预设），使之后 spawn 的
     子进程（如 DocVortex 渲染 worker）在初始化 Loguru 出厂 sink 时继承同一
     级别，与当前进程保持一致。
+
+    ``log_format`` works like an explicit level: it stays in effect for later
+    default calls and reaches spawned subprocesses through ``LOGURU_FORMAT``.
     """
     from loguru import logger
 
     from ..config import GlobalLogConfig, config
 
-    global _configured_level, _explicit_level
+    global _configured_level, _configured_format, _explicit_format, _explicit_level
 
     with _lock:
         if level is None:
@@ -46,13 +58,17 @@ def configure_global_log_level(level: LogLevel | str | None = None) -> LogLevel:
             normalized = GlobalLogConfig(level=level).level
             _explicit_level = normalized
         os.environ["LOGURU_LEVEL"] = normalized.upper()
+        if log_format is not None:
+            _explicit_format = log_format
+            os.environ["LOGURU_FORMAT"] = log_format
         active_ids = _active_managed_sink_ids()
         has_initial_sink = 0 in logger._core.handlers
-        if _configured_level == normalized and (active_ids or not has_initial_sink):
+        if _configured_level == normalized and _configured_format == _explicit_format and (active_ids or not has_initial_sink):
             return normalized
         if not active_ids and not has_initial_sink:
             # 宿主或 Doclib 可能已刻意移除默认 stderr sink；此时尊重现有配置，不重新添加。
             _configured_level = normalized
+            _configured_format = _explicit_format
             return normalized
 
         for sink_id in active_ids:
@@ -65,10 +81,15 @@ def configure_global_log_level(level: LogLevel | str | None = None) -> LogLevel:
         except ValueError:
             pass
 
-        managed_sink_id = logger.add(sys.stderr, level=normalized.upper())
+        managed_sink_id = logger.add(
+            sys.stderr,
+            level=normalized.upper(),
+            **({"format": _explicit_format} if _explicit_format is not None else {}),
+        )
         _managed_sink_ids.add(managed_sink_id)
         _configured_level = normalized
+        _configured_format = _explicit_format
         return normalized
 
 
-__all__ = ["LogLevel", "configure_global_log_level"]
+__all__ = ["LogLevel", "SERVER_LOG_FORMAT", "SERVER_STDLIB_DATEFMT", "SERVER_STDLIB_FORMAT", "configure_global_log_level"]

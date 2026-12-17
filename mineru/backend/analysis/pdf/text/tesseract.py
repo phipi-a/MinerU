@@ -94,7 +94,7 @@ def recognize_pages(images: list[Image], *, page_start: int = 0) -> list[list[Te
                 detail = exc.stderr.decode("utf-8", errors="replace")[-1000:]
                 raise RuntimeError(f"Tesseract failed on PDF page {page_start + index + 1}: {detail}") from exc
         words = parse_tsv(result.stdout.decode("utf-8"), image.size)
-        logger.info("Tesseract page {} finished: {} words", page_start + index + 1, len(words))
+        logger.debug("Tesseract page {} finished: {} words", page_start + index + 1, len(words))
         return words
 
     with ThreadPoolExecutor(max_workers=TESSERACT_WORKERS) as executor:
