@@ -58,7 +58,7 @@ def get_vlm_engine(inference_engine: str | None = None, is_async: bool = False) 
     """将统一引擎选择转换为客户端后端名，异步选项仅影响 vLLM。"""
     selected = resolve_vlm_engine(inference_engine)
     backend = "vllm-async-engine" if selected == "vllm" and is_async else _ENGINE_BACKENDS[selected]
-    logger.info(f"Using {backend} as the inference engine for VLM.")
+    logger.debug(f"Using {backend} as the inference engine for VLM.")
     return backend
 
 

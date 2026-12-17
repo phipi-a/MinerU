@@ -41,8 +41,8 @@ def test_normalization_repairs_invalid_lines_from_block_bbox(
     block_type: str, invalid_lines: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证六类文本的缺失或非法行框均可由合法块框兜底，且不覆盖内容。"""
-    warning = MagicMock()
-    monkeypatch.setattr(normalization.logger, "warning", warning)
+    debug = MagicMock()
+    monkeypatch.setattr(normalization.logger, "debug", debug)
     bbox = [0.1, 0.2, 0.8, 0.4]
     block = {"type": block_type, "bbox": bbox, "content": "已识别的正文", "lines": invalid_lines}
     page = [block]
@@ -56,7 +56,7 @@ def test_normalization_repairs_invalid_lines_from_block_bbox(
     assert block["content"] == [{"type": "text", "content": "已识别的正文"}]
     assert block["lines"] == [{"bbox": bbox}]
     assert block["lines"][0]["bbox"] is not bbox
-    warning.assert_called_once_with("PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}", 0, 1, 0)
+    debug.assert_called_once_with("PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}", 0, 1, 0)
 
 
 @pytest.mark.parametrize("bbox", [[0, 0, 1, 1], (0.1, 0.2, 0.8, 0.4)])
@@ -98,14 +98,14 @@ def test_normalization_still_discards_text_without_usable_geometry(
     invalid_bbox: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证没有合法行框或块框时仍删除文本，并按页报告丢弃数量。"""
-    warning = MagicMock()
-    monkeypatch.setattr(normalization.logger, "warning", warning)
+    debug = MagicMock()
+    monkeypatch.setattr(normalization.logger, "debug", debug)
     pages = [[{"type": BlockType.TEXT, "content": "正文", "bbox": invalid_bbox, "lines": []}]]
 
     normalization._normalize_pdf_model_list(pages)
 
     assert pages == [[]]
-    warning.assert_called_once_with("PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}", 0, 0, 1)
+    debug.assert_called_once_with("PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}", 0, 0, 1)
 
 
 @pytest.mark.parametrize(
@@ -124,8 +124,8 @@ def test_normalization_does_not_rescue_empty_content(content: object) -> None:
 @pytest.mark.parametrize("bbox", [None, [0.8, 0.2, 0.1, 0.4], [0.1, 0.2, 0.8, 0.4]])
 def test_normalization_keeps_valid_lines_unchanged(bbox: object, monkeypatch: pytest.MonkeyPatch) -> None:
     """验证已有完整合法行框时不重建行框，也不额外改变原有块框校验行为。"""
-    warning = MagicMock()
-    monkeypatch.setattr(normalization.logger, "warning", warning)
+    debug = MagicMock()
+    monkeypatch.setattr(normalization.logger, "debug", debug)
     lines = [{"bbox": [0.1, 0.2, 0.8, 0.3]}, {"bbox": (0.1, 0.3, 0.8, 0.4)}]
     block = {"type": BlockType.TEXT, "content": "正文", "bbox": bbox, "lines": lines}
     pages = [[block]]
@@ -134,13 +134,13 @@ def test_normalization_keeps_valid_lines_unchanged(bbox: object, monkeypatch: py
 
     assert pages == [[block]]
     assert block["lines"] is lines
-    warning.assert_not_called()
+    debug.assert_not_called()
 
 
 def test_normalization_preserves_equation_dense_page(monkeypatch: pytest.MonkeyPatch) -> None:
     """复现十六个编号公式块仅两个有行框的页面，确保顺序、正文与对象均不丢失。"""
-    warning = MagicMock()
-    monkeypatch.setattr(normalization.logger, "warning", warning)
+    debug = MagicMock()
+    monkeypatch.setattr(normalization.logger, "debug", debug)
     texts: list[dict[str, Any]] = []
     for index, number in enumerate(range(62, 78)):
         bbox = [0.1, 0.05 + index * 0.05, 0.8, 0.09 + index * 0.05]
@@ -169,19 +169,19 @@ def test_normalization_preserves_equation_dense_page(monkeypatch: pytest.MonkeyP
             {"type": "equation_inline", "content": f"x^2 + {number} = 0"},
         ]
         assert block["lines"] == [{"bbox": block["bbox"]}]
-    warning.assert_called_once_with("PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}", 0, 14, 0)
+    debug.assert_called_once_with("PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}", 0, 14, 0)
 
     snapshot = deepcopy(pages)
-    warning.reset_mock()
+    debug.reset_mock()
     normalization._normalize_pdf_model_list(pages)
     assert pages == snapshot
-    warning.assert_not_called()
+    debug.assert_not_called()
 
 
 def test_normalization_preserves_formula_spans_and_summarizes_each_page(monkeypatch: pytest.MonkeyPatch) -> None:
     """验证纯公式 Span 不是空正文，非文本块不参与兜底，异常按所在页汇总。"""
-    warning = MagicMock()
-    monkeypatch.setattr(normalization.logger, "warning", warning)
+    debug = MagicMock()
+    monkeypatch.setattr(normalization.logger, "debug", debug)
     content = [{"type": "equation_inline", "content": "x^2"}]
     recovered = {"type": BlockType.TEXT, "content": content, "bbox": [0, 0, 1, 1]}
     equation = {"type": BlockType.EQUATION, "content": "", "lines": []}
@@ -192,4 +192,4 @@ def test_normalization_preserves_formula_spans_and_summarizes_each_page(monkeypa
     assert pages == [[equation], [recovered]]
     assert recovered["content"] == content
     assert "lines" not in pages[0][0] or pages[0][0]["lines"] == []
-    warning.assert_called_once_with("PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}", 1, 1, 1)
+    debug.assert_called_once_with("PDF text block normalization: page_idx={}, bbox_fallback={}, dropped={}", 1, 1, 1)

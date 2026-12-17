@@ -336,6 +336,9 @@ class ModelSingleton:
                 enable_table_formula_eq_wrap=True,
                 image_analysis=True,
                 enable_cross_page_table_merge=False,
+                # Its explicit bar setting would override tqdm's TQDM_DISABLE, which
+                # (like tqdm) any nonempty value sets.
+                use_tqdm=not os.environ.get("TQDM_DISABLE"),
             )
         except BaseException:
             # 客户端或分词器构造失败时，已经成功创建的引擎仍由 MinerU 负责关闭。
